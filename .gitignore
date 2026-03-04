@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# 빌드/실행 결과
+out/
+dist/
+build/
+*.spec
+
+# 대용량 데이터(집에서 따로 준비)
+data/등기부등본 pdf/
+*.pdf
+
+# 기타
+.DS_Store
+Thumbs.db
+*.log

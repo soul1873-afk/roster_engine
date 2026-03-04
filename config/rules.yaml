@@ -1,0 +1,45 @@
+default_profile: "parcel_engine_default"
+
+# 대용량 PDF 방지 한도 (엔진 오류·메모리 과다 사용 방지)
+limits:
+  pdf_max_size_mb: 100          # 단일 PDF 최대 용량(MB), 초과 시 거부
+  pdf_max_pages: 500            # 단일 PDF 최대 쪽 수, 초과 시 거부
+
+profiles:
+  parcel_engine_default:
+    parcel:
+      sort:
+        - main_no
+        - sub_no
+      display:
+        hide_sub_if_zero: true
+
+    owner:
+      corp_keywords:
+        - "주식회사"
+        - "(주)"
+        - "㈜"
+        - "재단"
+        - "법인"
+        - "조합"
+        - "유한회사"
+        - "(유)"
+
+    share:
+      parse_mode: "fraction_only"
+
+    numbering:
+      # 본번은 1, 2, 3 … 처럼 0 패딩 없이 출력
+      tosu_format: "{seq}"
+      dash_symbol: "-"
+      repeat_main_on_sub_rows: false
+      show_dash_only_when_sub_exists: true
+      single_owner_sub_blank: true
+
+    output:
+      mode: "parcel_owner_rows"   # 향후 "owner_summary_row" 같은 모드로 확장 가능
+
+services:
+  postcode:
+    provider: "kakao"
+    kakao_rest_api_key: "03b2f15934e8b80fb21f4c6f09e44b89"

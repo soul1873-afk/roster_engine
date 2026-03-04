@@ -1,0 +1,31 @@
+# UTF-8
+VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers=(1, 0, 0, 0),
+    prodvers=(1, 0, 0, 0),
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '040904B0',
+        [
+          StringStruct('CompanyName', ''),
+          StringStruct('FileDescription', '등기부등본 PDF를 명부 엑셀으로 변환하는 프로그램'),
+          StringStruct('FileVersion', '1.0.0.0'),
+          StringStruct('InternalName', '등기부명부엔진'),
+          StringStruct('LegalCopyright', ''),
+          StringStruct('OriginalFilename', '등기부명부엔진.exe'),
+          StringStruct('ProductName', '등기부 명부 엔진'),
+          StringStruct('ProductVersion', '1.0.0.0'),
+        ]
+      )
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)

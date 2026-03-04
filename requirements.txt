@@ -1,0 +1,8 @@
+pyyaml
+openpyxl
+requests
+pypdf
+
+PyYAML>=5.4
+openpyxl>=3.0
+pypdf>=4.0
