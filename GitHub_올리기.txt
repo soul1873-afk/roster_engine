@@ -1,0 +1,36 @@
+========================================
+  GitHub에 올리는 방법 (집에서 이어서 작업)
+========================================
+
+■ 1. GitHub에서 저장소 만들기
+   1) https://github.com 로그인
+   2) 오른쪽 상단 [+] → New repository
+   3) Repository name: 예) roster_engine (원하는 이름)
+   4) Private 또는 Public 선택
+   5) "Create repository" 클릭 (README 추가 안 해도 됨)
+
+■ 2. 터미널에서 원격 연결 후 푸시
+   아래에서 본인 아이디/저장소이름만 바꿔서 실행하세요.
+
+   cd "C:\Users\고니\Desktop\roster_engine"
+
+   git remote add origin https://github.com/본인아이디/저장소이름.git
+   git branch -M main
+   git push -u origin main
+
+   (처음 푸시 시 GitHub 로그인 창이 뜨면 로그인)
+
+■ 3. 집에서 할 때
+   git clone https://github.com/본인아이디/저장소이름.git
+   cd 저장소이름
+   pip install -r requirements.txt
+   python gui_main.py
+
+   ※ data/등기부등본 pdf/ 폴더(PDF 파일들)는 용량 때문에 올라가지 않습니다.
+     집 PC에서 쓰려면 USB 등으로 따로 복사하거나, 필요한 PDF만 넣으세요.
+
+■ Git 사용자 이름/이메일 바꾸기 (선택)
+   git config user.name "본인이름"
+   git config user.email "본인@이메일.com"
+
+========================================
