@@ -2,35 +2,58 @@
   GitHub에 올리는 방법 (집에서 이어서 작업)
 ========================================
 
-■ 1. GitHub에서 저장소 만들기
-   1) https://github.com 로그인
-   2) 오른쪽 상단 [+] → New repository
-   3) Repository name: 예) roster_engine (원하는 이름)
-   4) Private 또는 Public 선택
-   5) "Create repository" 클릭 (README 추가 안 해도 됨)
+■ 1. 저장소 만들기 (이미 했다면 넘어가기)
+   - GitHub 로그인 → [+] → New repository
+   - 이름: roster_engine → Create repository
 
-■ 2. 터미널에서 원격 연결 후 푸시
-   아래에서 본인 아이디/저장소이름만 바꿔서 실행하세요.
+----------------------------------------
+■ 2. 지금 PC에서 "한 번만" 올리기 (쉬운 버전)
+----------------------------------------
 
-   cd "C:\Users\고니\Desktop\roster_engine"
+  [어디서 실행하나요?]
+  - Windows에서 "PowerShell" 또는 "명령 프롬프트"를 연 다음
+  - 아래 명령을 "한 줄씩" 복사해서 붙여 넣고 Enter 치면 됩니다.
 
-   git remote add origin https://github.com/본인아이디/저장소이름.git
-   git branch -M main
-   git push -u origin main
+  [무슨 뜻인가요?]
+  - ① 프로젝트 폴더로 이동
+  - ② GitHub 저장소 주소를 이 컴퓨터에 연결
+  - ③ main 브랜치로 올리기
+  - ④ 실제로 GitHub 서버에 업로드 (push)
 
-   (처음 푸시 시 GitHub 로그인 창이 뜨면 로그인)
+  [실제로 넣을 명령 4개]
 
-■ 3. 집에서 할 때
-   git clone https://github.com/본인아이디/저장소이름.git
-   cd 저장소이름
-   pip install -r requirements.txt
-   python gui_main.py
+  ① 폴더로 이동 (경로가 다르면 본인 경로로 바꾸세요)
+     cd "C:\Users\고니\Desktop\roster_engine"
 
-   ※ data/등기부등본 pdf/ 폴더(PDF 파일들)는 용량 때문에 올라가지 않습니다.
-     집 PC에서 쓰려면 USB 등으로 따로 복사하거나, 필요한 PDF만 넣으세요.
+  ② GitHub 저장소 연결
+     (아래 주소에서 "본인GitHub아이디"만 본인 아이디로 바꾸세요.
+      예: 아이디가 myid면 → https://github.com/myid/roster_engine.git )
+     git remote add origin https://github.com/본인GitHub아이디/roster_engine.git
 
-■ Git 사용자 이름/이메일 바꾸기 (선택)
-   git config user.name "본인이름"
-   git config user.email "본인@이메일.com"
+  ③ 브랜치 이름 맞추기
+     git branch -M main
+
+  ④ 올리기 (처음이면 로그인 창 뜸 → GitHub 로그인)
+     git push -u origin main
+
+  끝나면 GitHub 웹사이트에서 저장소 들어가서 파일들이 보이면 성공입니다.
+
+----------------------------------------
+■ 3. 집에서 이어서 작업할 때
+----------------------------------------
+
+  [어디서?] PowerShell 또는 명령 프롬프트
+
+  [어떻게?] 아래를 한 줄씩 실행 (집 PC에서 처음 한 번만)
+
+    git clone https://github.com/본인GitHub아이디/roster_engine.git
+    cd roster_engine
+    pip install -r requirements.txt
+
+  그 다음부터 프로그램 실행:
+    python gui_main.py
+
+  ※ PDF 파일들(data/등기부등본 pdf/)은 용량 때문에 저장소에 없습니다.
+    집에서 쓰려면 USB 등으로 따로 복사하세요.
 
 ========================================

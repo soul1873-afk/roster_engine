@@ -42,8 +42,8 @@ FONT_LOG = ("Consolas", 9)
 
 def run_app():
     root = tk.Tk()
-    root.title("등기부 명부 엔진")
-    root.geometry("720x520")
+    root.title("등기부 명부 엔진 — 재건축/재개발 선택")
+    root.geometry("720x560")
     root.minsize(560, 400)
     root.configure(bg=COLORS["bg"])
 
@@ -63,19 +63,30 @@ def run_app():
         bg=COLORS["card"],
     )
     title.pack(anchor=tk.W)
-    sub = tk.Label(
-        card,
-        text="PDF가 들어 있는 폴더를 선택한 뒤 [실행]을 누르세요.",
-        font=FONT_UI,
-        fg=COLORS["text_muted"],
-        bg=COLORS["card"],
-    )
-    sub.pack(anchor=tk.W, pady=(4, 16))
 
-    # 폴더 선택 행
+    # ----- 1단계: 명부 종류 선택 (재건축 / 재개발) -----
+    step1 = tk.LabelFrame(card, text="  ① 명부 종류 선택  ", font=("Malgun Gothic", 10, "bold"), fg=COLORS["primary"], bg=COLORS["card"], labelanchor=tk.N)
+    step1.pack(fill=tk.X, pady=(0, 12))
+    template_var = tk.StringVar(value="reconstruction")
+    row_template = tk.Frame(step1, bg=COLORS["card"])
+    row_template.pack(fill=tk.X, padx=12, pady=10)
+    tk.Radiobutton(
+        row_template, text="재건축 명부", variable=template_var, value="reconstruction",
+        font=FONT_UI, fg=COLORS["text"], bg=COLORS["card"], selectcolor=COLORS["card"],
+        activebackground=COLORS["card"], activeforeground=COLORS["text"],
+    ).pack(side=tk.LEFT, padx=(0, 24))
+    tk.Radiobutton(
+        row_template, text="재개발 명부", variable=template_var, value="redevelopment",
+        font=FONT_UI, fg=COLORS["text"], bg=COLORS["card"], selectcolor=COLORS["card"],
+        activebackground=COLORS["card"], activeforeground=COLORS["text"],
+    ).pack(side=tk.LEFT)
+
+    # ----- 2단계: 폴더 선택 -----
+    step2 = tk.LabelFrame(card, text="  ② PDF 폴더 선택  ", font=("Malgun Gothic", 10, "bold"), fg=COLORS["primary"], bg=COLORS["card"], labelanchor=tk.N)
+    step2.pack(fill=tk.X, pady=(0, 12))
     path_var = tk.StringVar(value="")
-    row_path = tk.Frame(card, bg=COLORS["card"])
-    row_path.pack(fill=tk.X, pady=(0, 12))
+    row_path = tk.Frame(step2, bg=COLORS["card"])
+    row_path.pack(fill=tk.X, padx=12, pady=10)
 
     def choose_folder():
         d = filedialog.askdirectory(title="등기부 PDF가 있는 폴더 선택")
@@ -181,9 +192,13 @@ def run_app():
             return
         try:
             import main as engine
-            ok = engine.run_folder_mode(folder, lambda m: log_queue.put(m))
+            kind = template_var.get()
+            if kind not in ("reconstruction", "redevelopment"):
+                kind = "reconstruction"
+            ok = engine.run_folder_mode(folder, lambda m: log_queue.put(m), template_key=kind)
             if ok:
-                root.after(0, lambda: messagebox.showinfo("완료", "처리가 끝났습니다.\n결과: out\\filled.xlsx"))
+                out_file = "out\\filled_redevelopment.xlsx" if kind == "redevelopment" else "out\\filled.xlsx"
+                root.after(0, lambda f=out_file: messagebox.showinfo("완료", f"처리가 끝났습니다.\n결과: {f}"))
         except Exception as e:
             log_queue.put(f"오류: {e}")
             root.after(0, lambda: messagebox.showerror("오류", str(e)))

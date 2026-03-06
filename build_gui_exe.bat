@@ -4,6 +4,7 @@ setlocal
 cd /d "%~dp0"
 
 echo === 등기부 명부 엔진 — GUI exe 빌드 ===
+echo 현재 폴더: %CD%
 echo.
 
 REM 아이콘 생성 (Pillow 있으면 app.ico 생성)
@@ -16,9 +17,10 @@ if not exist "app.ico" (
     echo app.ico 사용
 )
 
+echo pyinstaller 확인 중...
 pip install pyinstaller -q
 if errorlevel 1 (
-    echo pyinstaller 설치 실패.
+    echo [오류] pyinstaller 설치 실패. pip install pyinstaller 를 수동 실행해 보세요.
     pause
     exit /b 1
 )
@@ -29,9 +31,13 @@ if exist "app.ico" set ICON_OPT=--icon=app.ico
 set VERSION_OPT=
 if exist "version_info.txt" set VERSION_OPT=--version-file=version_info.txt
 
-pyinstaller --onefile --name 등기부명부엔진 --windowed %ICON_OPT% %VERSION_OPT% gui_main.py
+echo.
+echo 빌드 중... (1~2분 걸릴 수 있습니다)
+echo.
+pyinstaller --onefile --name 등기부명부엔진 --windowed --clean %ICON_OPT% %VERSION_OPT% gui_main.py
 if errorlevel 1 (
-    echo 빌드 실패.
+    echo.
+    echo [오류] 빌드 실패. 위의 빨간색/오류 메시지를 확인하세요.
     pause
     exit /b 1
 )
@@ -43,6 +49,12 @@ if exist "사용법.txt" (
 )
 
 echo.
-echo 빌드 완료: dist\등기부명부엔진.exe
-echo dist 폴더에 config\, out\ 폴더를 두고 실행하세요. 사용법.txt 참고.
+echo ========== 빌드 완료 ==========
+echo 생성된 파일: %CD%\dist\등기부명부엔진.exe
+echo.
+echo dist 폴더에 config, out 폴더를 두고 위 exe를 실행하세요.
+echo.
+start "" "%CD%\dist"
+echo dist 폴더를 열었습니다. 등기부명부엔진.exe 를 더블클릭해 실행하세요.
+echo.
 pause

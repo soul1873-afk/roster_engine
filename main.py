@@ -9,9 +9,16 @@ from openpyxl.styles import Alignment
 import requests
 
 try:
-    from parse_deed_pdf import parse_deed_pdf_to_rows, DeedPdfLimitError
+    from parse_deed_pdf import (
+        parse_deed_pdf_to_rows,
+        parse_land_deed_pdf_to_rows,
+        parse_pdf_four_blocks_to_rows,
+        DeedPdfLimitError,
+    )
 except ImportError:
     parse_deed_pdf_to_rows = None  # type: ignore
+    parse_land_deed_pdf_to_rows = None  # type: ignore
+    parse_pdf_four_blocks_to_rows = None  # type: ignore
     DeedPdfLimitError = ValueError  # type: ignore
 
 # 우편번호 조회 캐시 (주소 → 우편번호)
@@ -19,8 +26,14 @@ _POSTCODE_CACHE: Dict[str, str] = {}
 
 # 실행 기준 경로 (파이썬 스크립트 / PyInstaller exe 모두 지원)
 if getattr(sys, "frozen", False):
-    # PyInstaller 등으로 빌드된 실행 파일
+    # PyInstaller 등으로 빌드된 실행 파일 → exe 있는 폴더가 BASE_DIR
     BASE_DIR = os.path.dirname(sys.executable)
+    # exe가 dist/ 안에 있고 config는 프로젝트 루트에 있는 경우: 상위 폴더에서 config 찾기
+    _rules = os.path.join(BASE_DIR, "config", "rules.yaml")
+    if not os.path.exists(_rules) and os.path.dirname(BASE_DIR):
+        _parent = os.path.dirname(BASE_DIR)
+        if os.path.exists(os.path.join(_parent, "config", "rules.yaml")):
+            BASE_DIR = _parent
 else:
     BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -43,6 +56,7 @@ class Parcel:
     exclusive_area_m2: str = ""  # 전유부분 면적 ㎡
     land_ratio: str = ""         # 대지권비율
     is_shared: str = ""          # 공유여부 "유"/"무"
+    jimok: str = ""              # 지목 (대, 전, 답, 임야 등)
 
 @dataclass
 class Owner:
@@ -64,6 +78,9 @@ class Ownership:
     tosu_main_cell: str = ""
     tosu_dash_cell: str = ""
     tosu_sub_cell: str = ""
+    row_type: str = "both"       # Step 4: land | building | both
+    building_dong: str = ""
+    permit_yn: str = ""
 
 @dataclass
 class Issue:
@@ -90,6 +107,11 @@ class InputRow:
     exclusive_area_m2: str = ""
     land_ratio: str = ""
     is_shared: str = ""
+    jimok: str = ""              # 지목 (대, 전, 답, 임야 등)
+    # Step 4: 토지·건축물 소유자 불일치 시 별도 행 (land | building | both)
+    row_type: str = "both"       # "land"=토지만, "building"=건축물만, "both"=동일인
+    building_dong: str = ""      # 동수 (건축물대장)
+    permit_yn: str = ""          # 허가유무
 
 # -----------------------
 # Normalize helpers & rules
@@ -233,6 +255,10 @@ def read_input_csv(path: str) -> List[InputRow]:
                     exclusive_area_m2=r.get("exclusive_area_m2", "").strip(),
                     land_ratio=r.get("land_ratio", "").strip(),
                     is_shared=r.get("is_shared", "").strip(),
+                    jimok=r.get("jimok", "").strip(),
+                    row_type=r.get("row_type", "both").strip() or "both",
+                    building_dong=r.get("building_dong", "").strip(),
+                    permit_yn=r.get("permit_yn", "").strip(),
                 )
             )
     return rows
@@ -367,18 +393,11 @@ def lookup_postcode_from_address(address: str, kakao_rest_api_key: str) -> str:
     return zonecode or ""
 
 
-def write_to_template_excel(result: dict, template_path: str, out_path: str) -> None:
+def write_to_template_excel(result: dict, template_path: str, out_path: str, layout_config: Optional[dict] = None) -> None:
     """
-    고정 엑셀 양식(template_path)의 본문 영역에
-    토지등소유자 행 데이터를 써 넣는다.
-
-    데이터는 8행부터 채운다. 7행은 M7/N7/O7 합계 수식만 넣고 나머지 빈칸.
-
-    열 배치: B 연번, C 본번, D "-", E 부번, F 성명, G 생년월일,
-      H 우편번호, I 주소,
-      K 동, L 호수,
-      M 공부면적, N 편입면적(빈칸), O 소유면적, P 공유여부(○)
-    M/N/O는 숫자로 저장해 SUM 수식이 동작하도록 한다.
+    고정 엑셀 양식(template_path)의 본문 영역에 토지등소유자 행 데이터를 써 넣는다.
+    layout_config(rules.yaml의 templates.xxx)가 있으면 start_row, sum_row, sum_columns, columns에 따라 출력한다.
+    없으면 기존 고정 열 배치(B~P)로 쓴다.
     """
     ownership_rows = result.get("ownerships") or []
     owners = result.get("owners") or []
@@ -401,13 +420,20 @@ def write_to_template_excel(result: dict, template_path: str, out_path: str) -> 
     except Exception:
         kakao_rest_api_key = ""
 
+    # 행이 많을 때는 우편번호 API 호출 생략 (재건축 등 대량 처리 시 지연·멈춤 방지)
+    postcode_row_limit = 50
+    if len(ownership_rows) > postcode_row_limit and kakao_rest_api_key:
+        kakao_rest_api_key = ""
+
     wb = load_workbook(template_path)
     ws = wb.active
 
-    # 데이터는 8행부터. 7행은 합계 수식만 넣고 비운다.
-    start_row = 8
+    layout = layout_config or {}
+    start_row = int(layout.get("start_row") or 8)
+    sum_row = int(layout.get("sum_row") or 7)
+    sum_columns = layout.get("sum_columns") or ["M", "N", "O"]
+    columns_map = layout.get("columns")  # { "B": "idx", "C": "tosu_main_cell", ... }
 
-    # 공부면적(L)은 필지당 하나만 → 해당 필지의 첫 번째 소유자 행에만 표기 (중복 방지)
     parcel_key_for_land = set()
 
     for idx, ow in enumerate(ownership_rows, start=1):
@@ -458,45 +484,91 @@ def write_to_template_excel(result: dict, template_path: str, out_path: str) -> 
             unit_land_area = None
             owner_land_area = None
 
-        # 동/호: "301동", "102호" → 숫자만 301, 102 (엑셀에서도 숫자로 인식되게 int로 저장)
         building_digits = re.sub(r"[^\d]", "", str(building)) if building else ""
         unit_digits = re.sub(r"[^\d]", "", str(unit)) if unit else ""
         building_num = int(building_digits) if building_digits.isdigit() else None
         unit_num = int(unit_digits) if unit_digits.isdigit() else None
 
-        # B열부터 채운다.
-        for col, val in [
-            ("B", idx),
-            ("C", ow.get("tosu_main_cell", "")),
-            ("D", ow.get("tosu_dash_cell", "")),
-            ("E", ow.get("tosu_sub_cell", "")),
-        ]:
-            c = ws[f"{col}{row_idx}"]
-            c.value = val
-            c.alignment = Alignment(horizontal="center", vertical="center")
-
-        # 우편번호: 카카오 로컬 API로 조회 (H열)
         postcode = lookup_postcode_from_address(owner_addr, kakao_rest_api_key) if kakao_rest_api_key else ""
-
-        ws[f"F{row_idx}"] = owner_name                     # 성명
-        ws[f"G{row_idx}"] = owner_dob                      # 생년월일
-        ws[f"H{row_idx}"] = postcode                       # 우편번호
-        ws[f"I{row_idx}"] = owner_addr                     # 주소
-        ws[f"K{row_idx}"] = building_num                   # K: 동(숫자)
-        ws[f"L{row_idx}"] = unit_num                       # L: 호수(숫자)
-        # M 공부면적, N 편입(빈칸), O 소유면적 — 숫자로 넣어 SUM 수식 동작
         m_val = (unit_land_area if is_first_row_of_parcel else None) if unit_land_area is not None else None
-        ws[f"M{row_idx}"] = m_val if m_val is not None else ""
-        ws[f"N{row_idx}"] = ""                             # 편입면적(미출력)
-        ws[f"O{row_idx}"] = owner_land_area if owner_land_area is not None else ""
-        ws[f"P{row_idx}"] = is_shared                      # 공유여부(○)
 
-    # 7행: M7, N7, O7에만 합계 수식 (M8~M마지막, N8~N마지막, O8~O마지막)
+        # 지번 3칸: 본번(숫자), "-", 부번(숫자 또는 공백)
+        p_main = parcel.get("main_no")
+        p_sub = parcel.get("sub_no")
+        parcel_main_no = p_main if p_main is not None else ""
+        parcel_sub_no = "" if (p_sub is None or p_sub == 0) else p_sub
+
+        # Step 4: 토지소유자 ≠ 건축물소유자 시 별도 행 — row_type에 따라 열 채움
+        # 토지소유자 행: 토지 관련 열만(지목·공부면적·소유면적), 건축물 열 공백
+        # 건축물소유자 행: 건축물 관련 열만(동수·허가유무), 토지 열 공백. 연번·소재지(지번)는 각각/동일 유지
+        row_type = ow.get("row_type", "both")
+        if row_type == "building":
+            m_val = None
+            owner_land_area = None
+        land_jimok = "" if row_type == "building" else (parcel.get("jimok") or "").strip()
+        land_unit_area = "" if row_type == "building" else (m_val if m_val is not None else "")
+        land_owner_area = "" if row_type == "building" else (owner_land_area if owner_land_area is not None else "")
+        bld_dong = "" if row_type == "land" else (ow.get("building_dong") or "")
+        bld_permit = "" if row_type == "land" else (ow.get("permit_yn") or "")
+        # 건축물소유자 전용 행은 공유여부(토지 관련)도 공백
+        is_shared_cell = "" if row_type == "building" else is_shared
+
+        row_data = {
+            "idx": idx,
+            "tosu_main_cell": ow.get("tosu_main_cell", ""),
+            "tosu_dash_cell": ow.get("tosu_dash_cell", ""),
+            "tosu_sub_cell": ow.get("tosu_sub_cell", ""),
+            "owner_name": owner_name,
+            "dob": owner_dob,
+            "postcode": postcode,
+            "address": owner_addr,
+            "location": (parcel.get("location") or "").strip(),  # 등기부등본상 소재지
+            "building_num": building_num,
+            "unit_num": unit_num,
+            "parcel_main_no": parcel_main_no,
+            "-": "-",
+            "parcel_sub_no": parcel_sub_no,
+            "unit_land_area": land_unit_area,
+            "owner_land_area": land_owner_area,
+            "jimok": land_jimok,
+            "is_shared": is_shared_cell,
+            "building_dong": bld_dong,
+            "permit_yn": bld_permit,
+            "": "",
+        }
+
+        if columns_map:
+            for col, field in columns_map.items():
+                val = row_data.get(field) if field in row_data else ""
+                c = ws[f"{col}{row_idx}"]
+                c.value = val
+                if val != "" and field in ("idx", "tosu_main_cell", "tosu_dash_cell", "tosu_sub_cell", "building_num", "unit_num", "parcel_main_no", "parcel_sub_no"):
+                    c.alignment = Alignment(horizontal="center", vertical="center")
+        else:
+            for col, val in [
+                ("B", idx),
+                ("C", ow.get("tosu_main_cell", "")),
+                ("D", ow.get("tosu_dash_cell", "")),
+                ("E", ow.get("tosu_sub_cell", "")),
+            ]:
+                c = ws[f"{col}{row_idx}"]
+                c.value = val
+                c.alignment = Alignment(horizontal="center", vertical="center")
+            ws[f"F{row_idx}"] = owner_name
+            ws[f"G{row_idx}"] = owner_dob
+            ws[f"H{row_idx}"] = postcode
+            ws[f"I{row_idx}"] = owner_addr
+            ws[f"K{row_idx}"] = building_num
+            ws[f"L{row_idx}"] = unit_num
+            ws[f"M{row_idx}"] = m_val if m_val is not None else ""
+            ws[f"N{row_idx}"] = ""
+            ws[f"O{row_idx}"] = owner_land_area if owner_land_area is not None else ""
+            ws[f"P{row_idx}"] = is_shared
+
     last_row = start_row + len(ownership_rows) - 1
     if last_row >= start_row:
-        ws["M7"] = f"=SUM(M{start_row}:M{last_row})"
-        ws["N7"] = f"=SUM(N{start_row}:N{last_row})"
-        ws["O7"] = f"=SUM(O{start_row}:O{last_row})"
+        for col in sum_columns:
+            ws[f"{col}{sum_row}"] = f"=SUM({col}{start_row}:{col}{last_row})"
 
     wb.save(out_path)
 
@@ -538,6 +610,7 @@ def run_engine(rows: List[InputRow], active_rules: dict) -> dict:
                     exclusive_area_m2=(r.exclusive_area_m2 or "").strip(),
                     land_ratio=(r.land_ratio or "").strip(),
                     is_shared=(r.is_shared or "").strip(),
+                    jimok=(r.jimok or "").strip(),
                 )
         else:
             main_no, sub_no, pkey = parse_parcel(r.raw_parcel)
@@ -551,11 +624,35 @@ def run_engine(rows: List[InputRow], active_rules: dict) -> dict:
                 continue
 
             if pkey not in parcels:
+                land_area_str = (r.land_area_m2 or "").strip()
+                # 스캔 PDF 검증: 면적이 숫자가 아니거나 비정상 범위면 이슈 기록 (검수 참고)
+                if land_area_str:
+                    try:
+                        area_val = float(land_area_str.replace(",", ""))
+                        if area_val <= 0 or area_val > 999999:
+                            issues.append(Issue(
+                                code="LAND_AREA_SUSPICIOUS",
+                                severity="warn",
+                                message=f"면적 값 비정상(검수 권장): '{land_area_str}' ㎡",
+                                context={"row": idx, "parcel": pkey}
+                            ))
+                    except ValueError:
+                        issues.append(Issue(
+                            code="LAND_AREA_NOT_NUMERIC",
+                            severity="warn",
+                            message=f"면적이 숫자가 아님(OCR 오류 가능): '{land_area_str}'",
+                            context={"row": idx, "parcel": pkey}
+                        ))
                 parcels[pkey] = Parcel(
                     parcel_key=pkey,
                     main_no=main_no,
                     sub_no=sub_no,
                     display=parcel_display(main_no, sub_no, hide_sub_if_zero),
+                    location=(r.location or "").strip(),
+                    land_area_m2=land_area_str,
+                    land_ratio=(r.land_ratio or "").strip(),
+                    is_shared=(r.is_shared or "").strip(),
+                    jimok=(r.jimok or "").strip(),
                 )
 
         name_raw, name_norm = normalize_owner_name(r.owner_name)
@@ -607,6 +704,9 @@ def run_engine(rows: List[InputRow], active_rules: dict) -> dict:
                 share_num=num,
                 share_den=den,
                 source_row=idx,
+                row_type=getattr(r, "row_type", "both"),
+                building_dong=(getattr(r, "building_dong", None) or "").strip(),
+                permit_yn=(getattr(r, "permit_yn", None) or "").strip(),
             )
         )
 
@@ -623,6 +723,9 @@ def run_engine(rows: List[InputRow], active_rules: dict) -> dict:
                     share_num=ow.share_num,
                     share_den=ow.share_den,
                     source_row=ow.source_row,
+                    row_type=getattr(ow, "row_type", "both"),
+                    building_dong=getattr(ow, "building_dong", "") or "",
+                    permit_yn=getattr(ow, "permit_yn", "") or "",
                 )
                 continue
 
@@ -750,15 +853,144 @@ def run_engine(rows: List[InputRow], active_rules: dict) -> dict:
         }
     }
 
+def _natural_sort_key(s: str):
+    """파일명 자연 순서 정렬용 (1, 2, 10 순)."""
+    parts = re.split(r"(\d+)", s)
+    return tuple(int(p) if p.isdigit() else p.lower() for p in parts)
+
+
+def _apply_location_normalize(rows: List[InputRow], replace_map: dict) -> List[InputRow]:
+    """스캔 PDF OCR 오타 보정: rules.location_normalize 적용. config/rules.yaml 참고."""
+    if not replace_map or not isinstance(replace_map, dict):
+        return rows
+    out: List[InputRow] = []
+    for r in rows:
+        loc = r.location
+        for k, v in replace_map.items():
+            if k and v is not None and k in loc:
+                loc = loc.replace(k, str(v))
+        if loc != r.location:
+            out.append(InputRow(
+                raw_parcel=r.raw_parcel,
+                owner_name=r.owner_name,
+                share=r.share,
+                building=r.building,
+                unit=r.unit,
+                dob=r.dob,
+                address=r.address,
+                location=loc,
+                land_area_m2=r.land_area_m2,
+                exclusive_area_m2=r.exclusive_area_m2,
+                land_ratio=r.land_ratio,
+                is_shared=r.is_shared,
+                jimok=r.jimok,
+                row_type=r.row_type,
+                building_dong=r.building_dong,
+                permit_yn=r.permit_yn,
+            ))
+        else:
+            out.append(r)
+    return out
+
+
+def _convert_four_blocks_to_input_rows(raw_rows: List[dict]) -> List[InputRow]:
+    """
+    Step 4: 4블록 파서 결과를 InputRow로 변환.
+    토지소유자 ≠ 건축물소유자이면 토지 전용 행 + 건축물 전용 행으로 분리(연번 각각).
+    """
+    out: List[InputRow] = []
+    for d in raw_rows:
+        land_owners = d.get("land_owners") or []
+        building_owners = d.get("building_owners") or []
+        land_names = {o.get("owner_name", "").strip() for o in land_owners if o.get("owner_name")}
+        building_names = {o.get("building_owner_name", "").strip() for o in building_owners if o.get("building_owner_name")}
+        building_dong = d.get("building_dong", "")
+        permit_yn = d.get("permit_yn", "")
+
+        if building_owners and land_names != building_names:
+            # 별도 행: 토지소유자 행(토지 열만) + 건축물소유자 행(건축물 열만)
+            for o in land_owners:
+                out.append(InputRow(
+                    raw_parcel=d.get("raw_parcel", ""),
+                    owner_name=o.get("owner_name", ""),
+                    share=o.get("share", "1/1"),
+                    building="",
+                    unit="",
+                    dob="",
+                    address=o.get("address", ""),
+                    location=d.get("location", ""),
+                    land_area_m2=d.get("land_area_m2", ""),
+                    exclusive_area_m2="",
+                    land_ratio=d.get("land_ratio", "1분의 1"),
+                    is_shared=d.get("is_shared", "무"),
+                    jimok=d.get("jimok", ""),
+                    row_type="land",
+                    building_dong="",
+                    permit_yn="",
+                ))
+            for o in building_owners:
+                out.append(InputRow(
+                    raw_parcel=d.get("raw_parcel", ""),
+                    owner_name=o.get("building_owner_name", ""),
+                    share=o.get("building_share", "1/1"),
+                    building="",
+                    unit="",
+                    dob="",
+                    address=o.get("building_address", ""),
+                    location=d.get("location", ""),
+                    land_area_m2="",
+                    exclusive_area_m2="",
+                    land_ratio="1분의 1",
+                    is_shared="무",
+                    jimok="",
+                    row_type="building",
+                    building_dong=building_dong,
+                    permit_yn=permit_yn,
+                ))
+        else:
+            # 동일인 또는 건축물 소유자 없음: 기존처럼 한 행에 토지+건축물
+            for o in land_owners:
+                out.append(InputRow(
+                    raw_parcel=d.get("raw_parcel", ""),
+                    owner_name=o.get("owner_name", ""),
+                    share=o.get("share", "1/1"),
+                    building="",
+                    unit="",
+                    dob="",
+                    address=o.get("address", ""),
+                    location=d.get("location", ""),
+                    land_area_m2=d.get("land_area_m2", ""),
+                    exclusive_area_m2="",
+                    land_ratio=d.get("land_ratio", "1분의 1"),
+                    is_shared=d.get("is_shared", "무"),
+                    jimok=d.get("jimok", ""),
+                    row_type="both",
+                    building_dong=building_dong,
+                    permit_yn=permit_yn,
+                ))
+    return out
+
+
 def rows_from_deed_pdf(
     pdf_path: str,
     max_size_mb: Optional[float] = None,
     max_pages: Optional[int] = None,
+    deed_type: str = "condo",
 ) -> List[InputRow]:
-    """등기부 PDF 한 건을 파싱해 InputRow 리스트로 반환. (재건축 동·호 + 소유자·지분)"""
-    if parse_deed_pdf_to_rows is None:
-        raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_deed_pdf.py 및 pypdf 설치: pip install pypdf")
-    raw_rows = parse_deed_pdf_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+    """등기부 PDF 한 건을 파싱해 InputRow 리스트로 반환. deed_type: condo(집합건물) | land(토지/단독)"""
+    if deed_type == "land":
+        if parse_land_deed_pdf_to_rows is None:
+            raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_deed_pdf.py 및 pypdf 설치: pip install pypdf")
+        # Step 3: 4블록 파서 우선 사용(폴백으로 기존 토지 파서)
+        if parse_pdf_four_blocks_to_rows is not None:
+            raw_rows = parse_pdf_four_blocks_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+            if raw_rows and isinstance(raw_rows[0].get("land_owners"), list):
+                return _convert_four_blocks_to_input_rows(raw_rows)
+        raw_rows = parse_land_deed_pdf_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+    else:
+        if parse_deed_pdf_to_rows is None:
+            raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_deed_pdf.py 및 pypdf 설치: pip install pypdf")
+        raw_rows = parse_deed_pdf_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
     return [
         InputRow(
             raw_parcel=d.get("raw_parcel", ""),
@@ -773,6 +1005,7 @@ def rows_from_deed_pdf(
             exclusive_area_m2=d.get("exclusive_area_m2", ""),
             land_ratio=d.get("land_ratio", ""),
             is_shared=d.get("is_shared", ""),
+            jimok=d.get("jimok", ""),
         )
         for d in raw_rows
     ]
@@ -798,40 +1031,64 @@ def run_from_pdf(
     return result
 
 
-def run_folder_mode(folder_path: str, log_callback=None):
+def run_folder_mode(folder_path: str, log_callback=None, template_key: str = "reconstruction"):
     """
     폴더 내 PDF 전체를 파싱 → 엔진 → out/ 결과 저장.
     log_callback(msg)가 있으면 print 대신 호출 (GUI용).
+    template_key: "reconstruction"(재건축) → template.xlsx / "redevelopment"(재개발) → template_redevelopment.xlsx
     """
     log = log_callback if callable(log_callback) else lambda s: print(s, flush=True)
     rules_path = os.path.join(BASE_DIR, "config", "rules.yaml")
     rules = load_rules(rules_path)
     out_dir = os.path.join(BASE_DIR, "out")
-    template_path = os.path.join(BASE_DIR, "config", "template.xlsx")
-    filled_path = os.path.join(out_dir, "filled.xlsx")
+    # rules.yaml 의 templates 에서 템플릿 파일·출력 파일명 결정
+    templates_conf = (rules.get("templates") or {}) or {}
+    tpl = templates_conf.get(template_key) or templates_conf.get("reconstruction") or {}
+    tpl_file = (tpl.get("file") or "template.xlsx").strip() or "template.xlsx"
+    tpl_out = (tpl.get("output") or "filled.xlsx").strip() or "filled.xlsx"
+    template_path = os.path.join(BASE_DIR, "config", tpl_file)
+    filled_path = os.path.join(out_dir, tpl_out)
+    # 재개발: PDF마다 토지/집합건물 자동 판별(land 먼저 시도). 재건축: condo만.
+    deed_type = tpl.get("deed_type")
+    if deed_type is None:
+        deed_type = "auto" if template_key == "redevelopment" else "condo"
     limits = rules.get("limits") or {}
     max_size_mb = limits.get("pdf_max_size_mb")
     max_pages = limits.get("pdf_max_pages")
+    pdf_include = limits.get("pdf_file_include") or tpl.get("pdf_file_include")
+    pdf_exclude = limits.get("pdf_file_exclude") or tpl.get("pdf_file_exclude")
+    pdf_sort = limits.get("pdf_sort") or tpl.get("pdf_sort") or "alpha"
 
     arg = os.path.abspath(folder_path)
     if not os.path.isdir(arg):
         log(f"폴더를 찾을 수 없습니다: {arg}")
         return False
-    pdf_files = sorted(
-        [os.path.join(arg, f) for f in os.listdir(arg) if f.lower().endswith(".pdf")],
-        key=str.lower,
-    )
+    pdf_candidates = [os.path.join(arg, f) for f in os.listdir(arg) if f.lower().endswith(".pdf")]
+    if pdf_include and isinstance(pdf_include, str):
+        pdf_candidates = [p for p in pdf_candidates if pdf_include in os.path.basename(p)]
+    if pdf_exclude and isinstance(pdf_exclude, str):
+        pdf_candidates = [p for p in pdf_candidates if pdf_exclude not in os.path.basename(p)]
+    if pdf_sort == "natural":
+        pdf_files = sorted(pdf_candidates, key=lambda p: _natural_sort_key(os.path.basename(p)))
+    else:
+        pdf_files = sorted(pdf_candidates, key=lambda p: os.path.basename(p).lower())
     if not pdf_files:
-        log(f"폴더에 PDF 파일이 없습니다: {arg}")
+        log(f"폴더에 PDF 파일이 없습니다 (필터 적용 후 0건): {arg}")
         return False
-    log(f"PDF {len(pdf_files)}개 발견. 순차 파싱 후 한 번에 정렬·출력합니다.")
+    log(f"PDF {len(pdf_files)}개 발견. 순차 파싱 후 한 번에 정렬·출력합니다. (deed_type={deed_type})")
     all_rows: List[InputRow] = []
     failed: List[Tuple[str, str]] = []
     for i, pdf_path in enumerate(pdf_files, start=1):
         if i % 50 == 0 or i == len(pdf_files):
             log(f"  파싱 중… {i}/{len(pdf_files)}")
         try:
-            rows = rows_from_deed_pdf(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+            if deed_type == "auto":
+                # 재개발: 토지 파서 먼저 시도, 결과 없으면 집합건물 파서
+                rows = rows_from_deed_pdf(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages, deed_type="land")
+                if not rows:
+                    rows = rows_from_deed_pdf(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages, deed_type="condo")
+            else:
+                rows = rows_from_deed_pdf(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages, deed_type=deed_type)
             all_rows.extend(rows)
         except DeedPdfLimitError as e:
             failed.append((pdf_path, f"한도초과: {e}"))
@@ -846,17 +1103,32 @@ def run_folder_mode(folder_path: str, log_callback=None):
     if not all_rows:
         log("처리된 PDF가 없습니다.")
         return False
+    # 스캔 PDF OCR 오타 보정: 소재지 치환 (config/rules.yaml 의 location_normalize)
+    replace_map = rules.get("location_normalize") or {}
+    if replace_map:
+        all_rows = _apply_location_normalize(all_rows, replace_map)
+        log(f"소재지 정규화 적용 (규칙 {len(replace_map)}개)")
     active_rules = get_active_rules(rules)
     log(f"엔진 실행 중… (입력 행 {len(all_rows)}개)")
     result = run_engine(all_rows, active_rules)
     log("JSON/CSV 저장 중…")
-    write_json(os.path.join(out_dir, "result.json"), result)
-    write_excel_parcel_owner_rows(result, active_rules, out_dir)
+    try:
+        write_json(os.path.join(out_dir, "result.json"), result)
+        write_excel_parcel_owner_rows(result, active_rules, out_dir)
+    except Exception as e:
+        log(f"JSON/CSV 저장 오류: {e}")
     if os.path.exists(template_path):
-        write_to_template_excel(result, template_path, filled_path)
-        log(f"엑셀 양식 채우기 완료: {filled_path}")
+        log("엑셀 양식 채우는 중…")
+        try:
+            write_to_template_excel(result, template_path, filled_path, layout_config=tpl)
+            log(f"엑셀 양식 채우기 완료: {filled_path}")
+        except Exception as e:
+            log(f"엑셀 양식 채우기 오류: {e}")
     else:
         log(f"Template not found: {template_path}")
+    issues = result.get("issues") or []
+    if issues:
+        log(f"검수 권장: 이슈 {len(issues)}건 (out/result.json 의 issues 참고)")
     log(f"완료 (폴더): {result['stats']} | 실패 {len(failed)}건")
     return True
 

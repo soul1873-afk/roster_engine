@@ -14,4 +14,13 @@
 ■ config\, out\
   - exe와 같은 위치(또는 dist 폴더)에 두어야 정상 동작합니다.
 
+■ 템플릿을 하나 더 추가·변경할 때 업데이트할 부분
+  1) config/rules.yaml
+     - "templates:" 아래에 새 항목 추가 (또는 기존 file/output 수정)
+     예: 새명부: { file: template_새명부.xlsx, output: filled_새명부.xlsx }
+  2) config/ 폴더
+     - 해당 xlsx 파일을 넣기 (재개발용은 create_redevelopment_template.py 로 생성 가능)
+  3) GUI (gui_main.py)
+     - 명부 종류 라디오 버튼에 "새명부" 선택지를 추가하고, template_var 값 연결
+
 ========================================

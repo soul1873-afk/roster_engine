@@ -1,6 +1,93 @@
 default_profile: "parcel_engine_default"
 
+# 명부 종류별 엑셀 템플릿 + 출력 규칙 (열 배치가 다르면 여기서 수정)
+# columns: 각 열에 채울 값. 가능한 필드: idx, tosu_main_cell, tosu_dash_cell, tosu_sub_cell,
+#   owner_name, dob, postcode, address, location(소재지), building_num, unit_num, unit_land_area, owner_land_area, is_shared, ""(빈칸)
+# unit_land_area는 필지당 첫 행에만 채워짐. sum_columns: 7행에 SUM 수식 넣을 열.
+templates:
+  reconstruction:           # 재건축 명부
+    file: template.xlsx
+    output: filled.xlsx
+    start_row: 8
+    sum_row: 7
+    sum_columns: [M, N, O]
+    columns:
+      B: idx
+      C: tosu_main_cell
+      D: tosu_dash_cell
+      E: tosu_sub_cell
+      F: owner_name
+      G: dob
+      H: postcode
+      I: address
+      K: building_num
+      L: unit_num
+      M: unit_land_area
+      N: ""
+      O: owner_land_area
+      P: is_shared
+  redevelopment:            # 재개발 명부 (K/L/M 지번 3칸: 본번, -, 부번)
+    file: template_redevelopment.xlsx
+    output: filled_redevelopment.xlsx
+    start_row: 8
+    sum_row: 7
+    sum_columns: [N]        # N 소유면적 합계 (L은 "-" 고정이라 SUM 제외)
+    columns:
+      B: idx
+      C: tosu_main_cell
+      D: tosu_dash_cell
+      E: tosu_sub_cell
+      F: owner_name
+      G: dob
+      H: postcode
+      I: address
+      K: parcel_main_no      # 지번 본번 (숫자)
+      L: "-"                 # 고정 문자
+      M: parcel_sub_no       # 지번 부번 (숫자, 없으면 공백)
+      N: owner_land_area     # 소유면적
+      O: jimok               # 지목 (대, 전, 답, 임야 등)
+      P: unit_land_area       # 공부면적
+      T: building_dong       # 동수
+      U: permit_yn           # 허가유무
+  redevelopment_land:         # 재개발(토지/단독) — 토지 등기부등본 전용
+    file: template_redevelopment.xlsx
+    output: filled_redevelopment_land.xlsx
+    deed_type: land
+    start_row: 8
+    sum_row: 7
+    sum_columns: [N]
+    # 대장/등기 섞인 폴더: 등기 PDF만 쓰려면 아래 주석 해제
+    # pdf_file_include: "등기"
+    # pdf_file_exclude: "대장"
+    # pdf_sort: "natural"
+    columns:
+      B: idx
+      C: tosu_main_cell
+      D: tosu_dash_cell
+      E: tosu_sub_cell
+      F: owner_name
+      G: dob
+      H: postcode
+      I: address
+      K: parcel_main_no
+      L: "-"
+      M: parcel_sub_no
+      N: owner_land_area
+      O: jimok
+      P: is_shared
+
+# 스캔 PDF OCR 오타 보정: 소재지(location) 문자열 치환. 키→값 적용 (예: 종암등→종암동)
+# 재개발(토지/단독) 등 스캔본 사용 시 추가해 두면 파싱 후 자동 보정됨. docs/스캔PDF_품질_및_대응.md 참고.
+location_normalize:
+  "종암등": "종암동"
+  "종압동": "종암동"
+  "종임—동": "종암동"
+  "성벌시": "서울특별시"
+  "성 북구": "성북구"
+
 # 대용량 PDF 방지 한도 (엔진 오류·메모리 과다 사용 방지)
+# pdf_file_include / pdf_file_exclude: 폴더 내 PDF 필터 (예: 등기만 처리 시 "등기" 포함, "대장" 제외)
+# pdf_sort: "alpha" (기본) | "natural" (1, 2, 10 순)
 limits:
   pdf_max_size_mb: 100          # 단일 PDF 최대 용량(MB), 초과 시 거부
   pdf_max_pages: 500            # 단일 PDF 최대 쪽 수, 초과 시 거부
