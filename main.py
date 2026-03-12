@@ -11,13 +11,12 @@ import requests
 try:
     from parse_deed_pdf import (
         parse_deed_pdf_to_rows,
-        parse_land_deed_pdf_to_rows,
-        parse_pdf_four_blocks_to_rows,
         DeedPdfLimitError,
     )
+    # 1단계 분리된 재개발 파서 가져오기
+    from parse_redev_pdf import parse_pdf_four_blocks_to_rows
 except ImportError:
     parse_deed_pdf_to_rows = None  # type: ignore
-    parse_land_deed_pdf_to_rows = None  # type: ignore
     parse_pdf_four_blocks_to_rows = None  # type: ignore
     DeedPdfLimitError = ValueError  # type: ignore
 
@@ -979,14 +978,14 @@ def rows_from_deed_pdf(
 ) -> List[InputRow]:
     """등기부 PDF 한 건을 파싱해 InputRow 리스트로 반환. deed_type: condo(집합건물) | land(토지/단독)"""
     if deed_type == "land":
-        if parse_land_deed_pdf_to_rows is None:
-            raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_deed_pdf.py 및 pypdf 설치: pip install pypdf")
-        # Step 3: 4블록 파서 우선 사용(폴백으로 기존 토지 파서)
-        if parse_pdf_four_blocks_to_rows is not None:
-            raw_rows = parse_pdf_four_blocks_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
-            if raw_rows and isinstance(raw_rows[0].get("land_owners"), list):
-                return _convert_four_blocks_to_input_rows(raw_rows)
-        raw_rows = parse_land_deed_pdf_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+        if parse_pdf_four_blocks_to_rows is None:
+            raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_redev_pdf.py 확인")
+        # Step 3: 4블록 파서 사용
+        raw_rows = parse_pdf_four_blocks_to_rows(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
+        if raw_rows and isinstance(raw_rows[0].get("land_owners"), list):
+            return _convert_four_blocks_to_input_rows(raw_rows)
+        # 1단계에서 기존 토지 파서(구형) 폴백 제거 (주석 처리됨)
+        return []
     else:
         if parse_deed_pdf_to_rows is None:
             raise ImportError("PDF 파싱 모듈을 사용할 수 없습니다. parse_deed_pdf.py 및 pypdf 설치: pip install pypdf")
@@ -1193,15 +1192,34 @@ def main():
             return
 
         if arg.lower().endswith(".pdf") and os.path.isfile(arg):
-            # 단일 PDF
+            # 단일 PDF: 템플릿 선택 — 두 번째 인자로 "redevelopment" 주면 재개발, 없으면 재건축
+            # 사용 예: python main.py "파일.pdf"  → 재건축 | python main.py "파일.pdf" redevelopment  → 재개발
+            template_key = "redevelopment" if len(sys.argv) > 2 and (sys.argv[2] or "").strip().lower() == "redevelopment" else "reconstruction"
+            templates_conf = (rules.get("templates") or {}) or {}
+            tpl = templates_conf.get(template_key) or templates_conf.get("reconstruction") or {}
+            tpl_file = (tpl.get("file") or "template.xlsx").strip() or "template.xlsx"
+            tpl_out = (tpl.get("output") or "filled.xlsx").strip() or "filled.xlsx"
+            template_path = os.path.join(BASE_DIR, "config", tpl_file)
+            filled_path = os.path.join(out_dir, tpl_out)
+            # 토지(land) 먼저 시도, 행 없으면 집합건물(condo) 시도
             try:
-                result = run_from_pdf(arg, template_path, out_dir, rules, max_size_mb=max_size_mb, max_pages=max_pages)
+                rows = rows_from_deed_pdf(arg, max_size_mb=max_size_mb, max_pages=max_pages, deed_type="land")
+                if not rows:
+                    rows = rows_from_deed_pdf(arg, max_size_mb=max_size_mb, max_pages=max_pages, deed_type="condo")
+                if not rows:
+                    print("PDF에서 추출된 행이 없습니다. (토지/집합건물 파서 모두 0건)")
+                    sys.exit(1)
+                active_rules = get_active_rules(rules)
+                result = run_engine(rows, active_rules)
+                out_path = os.path.join(out_dir, "result.json")
+                write_json(out_path, result)
+                write_excel_parcel_owner_rows(result, active_rules, out_dir)
             except DeedPdfLimitError as e:
                 print(f"한도 초과: {e}")
                 sys.exit(1)
             if os.path.exists(template_path):
-                write_to_template_excel(result, template_path, filled_path)
-                print(f"Wrote filled Excel: {filled_path}")
+                write_to_template_excel(result, template_path, filled_path, layout_config=tpl)
+                print(f"Wrote filled Excel ({'재개발' if template_key == 'redevelopment' else '재건축'}): {filled_path}")
             else:
                 print(f"Template not found: {template_path}")
             print("OK (PDF):", result["stats"])
