@@ -10,7 +10,7 @@ from parse_redev_pdf import parse_land_deed
 
 INPUT_DIR = Path(r"C:\Users\고니\Desktop\roster_engine\data\마천 2구역")
 TEMPLATE_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\config\template_redevelopment.xlsx")
-OUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_토지등기_명부_v2.xlsx")
+OUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_토지등기_명부_v4.xlsx")
 DATA_START_ROW = 8
 
 
@@ -47,7 +47,8 @@ def is_shared_cell(share_str: str):
 
 def main():
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
-    pdf_files = sorted(INPUT_DIR.glob("*.pdf"))
+    # 하위 폴더까지 포함해 모든 PDF 검색
+    pdf_files = sorted(INPUT_DIR.rglob("*.pdf"))
     if not pdf_files:
         print("PDF 파일 없음:", INPUT_DIR)
         return

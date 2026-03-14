@@ -7,8 +7,8 @@
 from pathlib import Path
 from openpyxl import load_workbook
 
-INPUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_토지등기_명부_v2.xlsx")
-OUTPUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_토지등기_명부_v3.xlsx")
+INPUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_통합_등기_명부_v5.xlsx")
+OUTPUT_PATH = Path(r"C:\Users\고니\Desktop\roster_engine\out\마천2구역_통합_등기_명부_v5_그룹핑.xlsx")
 DATA_START_ROW = 8
 # 열 인덱스 (1-based)
 COL_B, COL_C, COL_D, COL_E = 2, 3, 4, 5
@@ -48,7 +48,8 @@ def main():
         k_main = cell_val(ws, r, COL_K)
         m_sub = cell_val(ws, r, COL_M)
         s_shared = cell_val(ws, r, COL_S)
-        is_shared = s_shared == "○"
+        # 공유 판별: S열에 값이 있고 "1/1"이 아니면 공유, 그 외는 단독
+        is_shared = bool(s_shared) and s_shared.strip() != "1/1"
         parcel_key = (k_main, m_sub)
         rows_data.append({
             "row": r,

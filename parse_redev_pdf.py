@@ -510,7 +510,7 @@ def parse_land_deed(
     if not text.strip():
         text = _extract_text(pdf_path)
 
-    # -------- 표제부에서 지번/면적 추출 --------
+    # -------- 표제부에서 지번 추출 --------
     parcel = ""
     area = ""
 
@@ -528,15 +528,8 @@ def parse_land_deed(
                 if m:
                     parcel = f"{m.group(1)}-{m.group(2)}"
                     break
-    # 면적: 숫자 + ㎡ (표제부 블록에서만 검색)
+    # 표제부 블록 캐시 (지번 보조 추출용)
     title_block = _extract_title_block(text)
-    search_area_text = title_block if title_block else text
-    m_area = re.search(
-        r"(\d+\.?\d*)\s*㎡",
-        search_area_text,
-    )
-    if m_area:
-        area = m_area.group(1)
 
     # 토지 표시 블록이 아예 없을 때: 표제부 블록 첫 번째 지번형(숫자-숫자) 사용 (건물전용 등기에서 소재지번 등)
     if not parcel and title_block:
@@ -546,39 +539,18 @@ def parse_land_deed(
 
     # -------- 집합건물(대지권) 토지등기: 면적·지분을 대지권 구간에서 추출 --------
     is_condo_land = "대지권" in text or "대지권비율" in text
-    condo_land_total = ""
-    condo_share_str = ""
+    # 집합건물 여부만 판별 (면적 계산은 통합 명부에서 사용하지 않음)
+
+    # 집합건물(대지권) 토지등기인 경우: 토지등기에서는 소유자를 잡지 않고 건물등기 쪽에서만 처리
     if is_condo_land:
-        # "대지권의 목적인 토지" 구간에서 숫자㎡ 전부 합산
-        m_section = re.search(r"대지권의\s*목적[^\n]*토지[\s\S]*?(?=대지권의\s*표시|대지권비율|【|$)", text)
-        section = m_section.group(0) if m_section else ""
-        if section:
-            areas_m2 = re.findall(r"(\d+\.?\d*)\s*㎡", section)
-            if areas_m2:
-                try:
-                    total = sum(float(x) for x in areas_m2)
-                    condo_land_total = str(total) if total == int(total) else str(round(total, 2))
-                except (ValueError, TypeError):
-                    pass
-        # "대지권비율" 또는 "대지권의 표시" 구간에서 첫 "N분의 M" (소수 허용)
-        m_ratio_section = re.search(r"(?:대지권비율|대지권의\s*표시)[\s\S]*?(?=【|갑\s*구|$)", text)
-        ratio_section = m_ratio_section.group(0) if m_ratio_section else ""
-        if ratio_section:
-            share_decimal = re.search(r"(\d+\.?\d*)\s*분의\s*(\d+\.?\d*)", ratio_section)
-            if share_decimal:
-                denom = float(share_decimal.group(1))
-                numer = float(share_decimal.group(2))
-                if denom and denom != 0:
-                    condo_share_str = f"{numer}/{denom}"
-        if condo_land_total and condo_share_str:
-            area = condo_land_total
+        return []
 
     # -------- 1순위: 본문 갑구 권리자 및 기타사항에서 소유자/주소/지분 --------
     owners: List[Dict[str, Any]] = []
 
     lines = text.split("\n")
     n = len(lines)
-    share_re = re.compile(r"(\d+)\s*분의\s*(\d+)")
+    share_re = re.compile(r"(\d+\.?\d*)\s*분의\s*(\d+\.?\d*)")
 
     for i, line in enumerate(lines):
         # 소유자/공유자 줄: 이름 + 등록번호
@@ -626,34 +598,21 @@ def parse_land_deed(
                         if len(cand2) < 10 or re.search(r"(\d+호|\d+동)", cand2):
                             address = f"{address} {cand2}"
 
-        # 지분: 소유자 줄 포함 아래 6줄 안에서 "N분의 M" 패턴 (집합건물 대지권 등)
+        # 지분: 소유자 줄을 중심으로 위/아래 몇 줄 안에서 "지분 N분의M" 또는 "N분의M" 패턴 검색
         share = "1/1"
         share_m = None
-        for j in range(i, min(i + 6, n)):
+        start_j = max(0, i - 5)
+        end_j = min(i + 6, n)
+        for j in range(start_j, end_j):
             share_m = share_re.search(lines[j])
             if share_m:
                 break
         if share_m:
-            den = int(share_m.group(1))
-            num = int(share_m.group(2))
+            den = float(share_m.group(1))
+            num = float(share_m.group(2))
             if den != 0:
+                # "N분의M" → "M/N" 형식
                 share = f"{num}/{den}"
-        # 집합건물 대지권: 대지권비율 구간에서 추출한 지분 사용, 소유면적 = 합산토지×(분자/분모) 로 계산해 area에 저장 (Excel 쪽 area_with_share가 소수 지분 미지원이므로)
-        out_area = area
-        out_share = share
-        if is_condo_land and condo_land_total and condo_share_str:
-            out_share = condo_share_str
-            try:
-                total_f = float(condo_land_total)
-                parts = condo_share_str.strip().split("/")
-                if len(parts) == 2:
-                    num_f = float(parts[0].strip())
-                    den_f = float(parts[1].strip())
-                    if den_f:
-                        out_area = str(round(total_f * num_f / den_f, 2))
-                        out_share = "1/1"
-            except (ValueError, TypeError):
-                pass
 
         # 생년월일: 등록번호 앞 6자리
         dob = ""
@@ -667,20 +626,21 @@ def parse_land_deed(
                 "owner_reg": owner_reg,
                 "dob": dob,
                 "address": address,
-                "share": out_share,
+                "share": share,
                 "parcel": parcel,
-                "area": out_area,
+                "area": "",
             }
         )
 
-    # -------- 공유 등기: "공유자" 단독 줄 + 다음 줄 "지분 N분의 M" + 그다음 줄 "이름 등록번호" --------
+    # -------- 공유 등기: "공유자(" 줄 + 다음 줄 "지분 N분의 M" + 그다음 줄 "이름 등록번호" --------
     if not owners:
         i = 0
         while i < n - 2:
             line0 = lines[i].strip()
             line1 = (lines[i + 1] if i + 1 < n else "").strip()
             line2 = (lines[i + 2] if i + 2 < n else "").strip()
-            if line0 in ("공유자", "소유자") and share_re.search(line1):
+            # 예: "공유자(" 또는 "공유자" / "소유자"로 시작하는 줄 + 다음 줄에 "지분 N분의M"
+            if (line0.startswith("공유자") or line0.startswith("소유자")) and share_re.search(line1):
                 m2 = re.search(r"^(.+?)\s+([\d\-]{6,})", line2)
                 if m2:
                     name = m2.group(1).strip()
@@ -688,8 +648,12 @@ def parse_land_deed(
                     if name and "지분" not in name and name not in ("전원지분전부", "전부"):
                         share = "1/1"
                         sm = share_re.search(line1)
-                        if sm and int(sm.group(2)) != 0:
-                            share = f"{int(sm.group(2))}/{int(sm.group(1))}"
+                        if sm:
+                            den = float(sm.group(1))
+                            num = float(sm.group(2))
+                            if den != 0:
+                                # "N분의M" → "M/N"
+                                share = f"{num}/{den}"
                         address = ""
                         for j in range(i + 3, min(i + 8, n)):
                             cand = lines[j].strip()
@@ -707,7 +671,7 @@ def parse_land_deed(
                             "address": address,
                             "share": share,
                             "parcel": parcel,
-                            "area": area,
+                            "area": "",
                         })
                     i += 3
                     continue
@@ -730,7 +694,7 @@ def parse_land_deed(
                     "address": r.get("address", ""),
                     "share": r.get("share", "1/1"),
                     "parcel": parcel,
-                    "area": area,
+                    "area": "",
                 }
             )
 
@@ -752,6 +716,9 @@ def parse_building_deed(
       - share: 지분
       - building_dong: 동수
       - permit_yn: 허가유무
+      - unit: 호수(예: "제10층 제1001호")
+      - parcel: 대지권 필지 목록 (예: ["304", "304-1"])
+      - area: 소유면적(㎡) — 대지권 토지면적 합산 × (분자/분모)
     """
     _check_pdf_limits(pdf_path, max_size_mb=max_size_mb, max_pages=max_pages)
     text = _extract_text_fitz(pdf_path)
@@ -775,6 +742,48 @@ def parse_building_deed(
                 permit_yn = "무"
             elif re.search(r"허\s*가|준\s*공", line):
                 permit_yn = "유"
+
+    # 호수(unit): "[집합건물] ... 제XX동 제YY층 제ZZZZ호" 패턴에서 호수만 추출 (예: "1001호")
+    unit = ""
+    # 1) 제XX동 제YY층 제ZZZZ호 전체에서 마지막 "제ZZZZ호"만
+    m_unit = re.search(r"제\s*\d+\s*동\s+제\s*\d+\s*층\s+제\s*(\d+)\s*호", text)
+    if m_unit:
+        unit = f"{m_unit.group(1)}호"
+
+    # 건물등기 지번: 표제부의 "소재지번" 구간에서 "동명 + 본번-부번" 패턴 추출
+    parcel_from_building = ""
+    m_loc = re.search(r"소재지번[\s\S]{0,80}?(\d+)\s*[-－]\s*(\d+)", text)
+    if m_loc:
+        parcel_from_building = f"{m_loc.group(1)}-{m_loc.group(2)}"
+
+    # 대지권의 목적인 토지 구간에서 필지 목록 추출 (면적은 통합 명부에서 사용하지 않음)
+    parcel_list: List[str] = []
+    m_section = re.search(r"대지권의\s*목적[^\n]*토지[\s\S]*?(?=대지권의\s*표시|대지권비율|【|$)", text)
+    if m_section:
+        section = m_section.group(0)
+        # 지번: 3자리 숫자 또는 "3자리-부번" 패턴 모두 수집
+        raw_parcels = re.findall(r"(\d{3}(?:\s*[-－]\s*\d+)?)", section)
+        seen = set()
+        for p in raw_parcels:
+            norm = re.sub(r"\s*", "", p).replace("－", "-")
+            if not norm:
+                continue
+            if norm not in seen:
+                seen.add(norm)
+                parcel_list.append(norm)
+        # 면적(㎡)은 계산하지 않음
+
+    # 대지권비율: "N분의 M" → 지분 문자열만 사용 ("M/N")
+    complex_share = ""
+    m_ratio = re.search(r"(\d+\.?\d*)\s*분의\s*(\d+\.?\d*)", text)
+    if m_ratio:
+        try:
+            denom = float(m_ratio.group(1))
+            numer = float(m_ratio.group(2))
+            if denom:
+                complex_share = f"{numer}/{denom}"
+        except ValueError:
+            complex_share = ""
 
     owners: List[Dict[str, Any]] = []
     share_re = re.compile(r"(\d+)\s*분의\s*(\d+)")
@@ -833,10 +842,13 @@ def parse_building_deed(
             if share_m:
                 break
         if share_m:
-            den = int(share_m.group(1))
-            num = int(share_m.group(2))
+            den = float(share_m.group(1))
+            num = float(share_m.group(2))
             if den != 0:
                 share = f"{num}/{den}"
+        # 집합건물 대지권: 대지권비율에서 찾은 지분이 있으면 우선 사용
+        if complex_share:
+            share = complex_share
 
         dob = ""
         dob_m = re.search(r"(\d{6})-", regno)
@@ -851,6 +863,9 @@ def parse_building_deed(
                 "share": share,
                 "building_dong": building_dong,
                 "permit_yn": permit_yn,
+                "unit": unit,
+                "parcel": parcel_from_building or parcel_list,
+                "area": "",
             }
         )
 
@@ -866,6 +881,9 @@ def parse_building_deed(
                     "share": r.get("share", "1/1"),
                     "building_dong": building_dong,
                     "permit_yn": permit_yn,
+                    "unit": unit,
+                    "parcel": parcel_from_building or parcel_list,
+                    "area": "",
                 }
             )
 
